@@ -60,6 +60,12 @@ def _load_base_pipeline(hf_token: str = ""):
             _pipeline.enable_xformers_memory_efficient_attention()
         except Exception:
             pass  # xformers optional
+        # VAE slicing decodes one image at a time instead of the full
+        # batch, preventing OOM at 1216px on 16 GB VRAM with no quality cost.
+        try:
+            _pipeline.enable_vae_slicing()
+        except Exception:
+            pass
 
     log.info("SDXL pipeline loaded.")
 

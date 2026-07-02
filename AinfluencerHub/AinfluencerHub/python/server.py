@@ -59,9 +59,19 @@ _cancel_events: dict[str, threading.Event] = {}
 app = FastAPI(title="AinfluencerHub", version="2.0.0")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins  = ["*"],
-    allow_methods  = ["*"],
-    allow_headers  = ["*"],
+    # Tauri's webview runs on http://tauri.localhost (Windows/Linux) or
+    # https://tauri.localhost (macOS). Dev server runs on localhost:1420.
+    # Never allow "*" — any page open in the browser can call this API.
+    allow_origins=[
+        "http://localhost",
+        "http://localhost:1420",
+        "http://127.0.0.1",
+        "http://127.0.0.1:1420",
+        "http://tauri.localhost",
+        "https://tauri.localhost",
+    ],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization"],
 )
 
 # ── SSE helpers ───────────────────────────────────────────────────────────────
