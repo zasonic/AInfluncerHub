@@ -27,6 +27,16 @@ v2.2 FLUX training improvements:
   Velocity target — FLUX uses FlowMatchEulerDiscreteScheduler (rectified
             flow), so the correct training objective is to predict the
             velocity field (noise - latents), not the epsilon noise.
+
+v2.3 Prodigy optimizer (Mishchenko & Malitsky, 2023):
+  Fully adaptive learning rate — eliminates the need for manual LR tuning.
+  Widely adopted in the community for portrait LoRA training because the
+  optimal LR varies with dataset size, rank, and base model in ways that
+  are hard to predict. With Prodigy, users set lr=1.0 and the optimizer
+  self-calibrates the effective step size throughout training.
+  safeguard_warmup=True holds D updates during warmup so early noise
+  doesn't corrupt the LR estimate. Requires: pip install prodigyopt
+  Fallback chain: Prodigy → AdamW8bit → AdamW (training always proceeds).
 """
 
 import logging
@@ -252,26 +262,46 @@ def run_training(
 
     # ── Step 5: Optimizer & scheduler ────────────────────────────────────────────────
 
+    # Prodigy (Mishchenko & Malitsky, 2023): fully adaptive, no LR tuning needed.
+    # safeguard_warmup=True protects the D estimate during warmup so early
+    # gradient noise doesn't bias the adaptive rate calculation.
+    _using_prodigy = False
     try:
-        from bitsandbytes.optim import AdamW8bit
-        optimizer = AdamW8bit(
+        from prodigyopt import Prodigy
+        optimizer = Prodigy(
             unet.parameters(),
-            lr=learning_rate,
+            lr=1.0,
             weight_decay=1e-2,
+            safeguard_warmup=True,
+            use_bias_correction=True,
         )
-        _emit("Using AdamW8bit optimizer.")
+        _emit(
+            "Using Prodigy optimizer (adaptive LR — no manual learning rate tuning needed). "
+            "Install prodigyopt if missing: pip install prodigyopt"
+        )
+        _using_prodigy = True
     except ImportError:
-        optimizer = torch.optim.AdamW(
-            unet.parameters(),
-            lr=learning_rate,
-            weight_decay=1e-2,
-        )
-        _emit("Using standard AdamW optimizer (install bitsandbytes for 8-bit).")
+        try:
+            from bitsandbytes.optim import AdamW8bit
+            optimizer = AdamW8bit(
+                unet.parameters(),
+                lr=learning_rate,
+                weight_decay=1e-2,
+            )
+            _emit("Using AdamW8bit optimizer (install prodigyopt for adaptive LR).")
+        except ImportError:
+            optimizer = torch.optim.AdamW(
+                unet.parameters(),
+                lr=learning_rate,
+                weight_decay=1e-2,
+            )
+            _emit("Using standard AdamW optimizer (install bitsandbytes for 8-bit, prodigyopt for adaptive LR).")
 
     # Cosine LR scheduler with warmup
     warmup_steps = max(50, steps // 20)
     from torch.optim.lr_scheduler import CosineAnnealingLR
-    scheduler = CosineAnnealingLR(optimizer, T_max=steps - warmup_steps, eta_min=learning_rate * 0.1)
+    _eta_min = 0.1 if _using_prodigy else learning_rate * 0.1
+    scheduler = CosineAnnealingLR(optimizer, T_max=steps - warmup_steps, eta_min=_eta_min)
 
     # ── Step 6: Training loop ───────────────────────────────────────────────────────────
 
@@ -381,8 +411,8 @@ def run_training(
                 scheduler.step()
             optimizer.zero_grad()
 
-        # Warmup (linear)
-        if global_step <= warmup_steps:
+        # Warmup (linear) — Prodigy manages its own LR, skip manual warmup for it
+        if not _using_prodigy and global_step <= warmup_steps:
             warmup_lr = learning_rate * (global_step / warmup_steps)
             for pg in optimizer.param_groups:
                 pg["lr"] = warmup_lr
@@ -606,19 +636,36 @@ def _run_flux_training(
 
     # ── Optimizer ─────────────────────────────────────────────────────────────────────
 
+    _flux_using_prodigy = False
     try:
-        from bitsandbytes.optim import AdamW8bit
-        optimizer = AdamW8bit(transformer.parameters(), lr=learning_rate, weight_decay=1e-2)
-        _emit("Using AdamW8bit optimizer.")
-    except ImportError:
-        optimizer = torch.optim.AdamW(
-            transformer.parameters(), lr=learning_rate, weight_decay=1e-2,
+        from prodigyopt import Prodigy
+        optimizer = Prodigy(
+            transformer.parameters(),
+            lr=1.0,
+            weight_decay=1e-2,
+            safeguard_warmup=True,
+            use_bias_correction=True,
         )
-        _emit("Using standard AdamW optimizer.")
+        _emit(
+            "Using Prodigy optimizer (adaptive LR — no manual learning rate tuning needed). "
+            "Install prodigyopt if missing: pip install prodigyopt"
+        )
+        _flux_using_prodigy = True
+    except ImportError:
+        try:
+            from bitsandbytes.optim import AdamW8bit
+            optimizer = AdamW8bit(transformer.parameters(), lr=learning_rate, weight_decay=1e-2)
+            _emit("Using AdamW8bit optimizer (install prodigyopt for adaptive LR).")
+        except ImportError:
+            optimizer = torch.optim.AdamW(
+                transformer.parameters(), lr=learning_rate, weight_decay=1e-2,
+            )
+            _emit("Using standard AdamW optimizer (install bitsandbytes for 8-bit, prodigyopt for adaptive LR).")
 
     warmup_steps = max(50, steps // 20)
     from torch.optim.lr_scheduler import CosineAnnealingLR
-    lr_scheduler = CosineAnnealingLR(optimizer, T_max=steps - warmup_steps, eta_min=learning_rate * 0.1)
+    _flux_eta_min = 0.1 if _flux_using_prodigy else learning_rate * 0.1
+    lr_scheduler = CosineAnnealingLR(optimizer, T_max=steps - warmup_steps, eta_min=_flux_eta_min)
 
     # ── Training loop ─────────────────────────────────────────────────────────────────────
 
@@ -705,7 +752,8 @@ def _run_flux_training(
                 lr_scheduler.step()
             optimizer.zero_grad()
 
-        if global_step <= warmup_steps:
+        # Warmup (linear) — Prodigy manages its own LR, skip manual warmup for it
+        if not _flux_using_prodigy and global_step <= warmup_steps:
             warmup_lr = learning_rate * (global_step / warmup_steps)
             for pg in optimizer.param_groups:
                 pg["lr"] = warmup_lr
