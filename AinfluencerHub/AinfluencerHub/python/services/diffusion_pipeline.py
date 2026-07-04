@@ -15,12 +15,13 @@ import threading
 from collections.abc import Callable
 from pathlib import Path
 
-from services.models import IP_ADAPTER, SDXL_BASE
+from services.models import FLUX_BASE, IP_ADAPTER, SDXL_BASE
 
 log = logging.getLogger("hub.diffusion")
 
 # Lazy globals — loaded on demand, freed after use
 _pipeline = None
+_flux_pipeline = None
 _ip_adapter_loaded = False
 _face_app = None
 
@@ -32,6 +33,28 @@ def _get_device_and_dtype():
     if torch.cuda.is_available():
         return "cuda", torch.float16
     return "cpu", torch.float32
+
+
+def _load_flux_pipeline(hf_token: str = ""):
+    """Load the FLUX.1-dev pipeline for photorealistic generation."""
+    global _flux_pipeline
+    if _flux_pipeline is not None:
+        return
+
+    import torch
+    from diffusers import FluxPipeline
+
+    device, _ = _get_device_and_dtype()
+    log.info("Loading FLUX.1-dev pipeline on %s ...", device)
+
+    kwargs: dict = {"torch_dtype": torch.bfloat16}
+    if hf_token:
+        kwargs["token"] = hf_token
+
+    _flux_pipeline = FluxPipeline.from_pretrained(FLUX_BASE.repo_id, **kwargs)
+    _flux_pipeline.enable_model_cpu_offload()
+
+    log.info("FLUX.1-dev pipeline loaded.")
 
 
 def _load_base_pipeline(hf_token: str = ""):
@@ -130,12 +153,16 @@ def _prepare_face_image(image_path: Path):
 
 def unload() -> None:
     """Release all GPU memory."""
-    global _pipeline, _ip_adapter_loaded, _face_app
+    global _pipeline, _flux_pipeline, _ip_adapter_loaded, _face_app
 
     if _pipeline is not None:
         del _pipeline
         _pipeline = None
         _ip_adapter_loaded = False
+
+    if _flux_pipeline is not None:
+        del _flux_pipeline
+        _flux_pipeline = None
 
     if _face_app is not None:
         del _face_app
@@ -172,8 +199,17 @@ def generate_dataset(
 
     try:
         _load_ip_adapter(hf_token)
-        # FaceID Plus V2 uses ArcFace embeddings, not a raw PIL image
-        face_embedding = _extract_face_embedding(reference_image)
+        # FaceID Plus V2 uses ArcFace embeddings, not a raw PIL image.
+        # diffusers expects ip_adapter_image_embeds as a list of tensors with
+        # shape [batch, num_images, embed_dim] = [1, 1, 512].
+        import torch
+        raw_embedding = _extract_face_embedding(reference_image)
+        face_embed_tensor = (
+            torch.from_numpy(raw_embedding)
+            .to(dtype=torch.float16)
+            .unsqueeze(0)   # → [1, 512]
+            .unsqueeze(0)   # → [1, 1, 512]
+        )
 
         for i, prompt in enumerate(prompts):
             if cancel_event and cancel_event.is_set():
@@ -185,14 +221,13 @@ def generate_dataset(
                 progress_cb(i, total, f"Generating {i + 1}/{total}: {label}")
 
             seed = random.randint(0, 2**32 - 1)
-            import torch
             generator = torch.Generator(device=_pipeline.device).manual_seed(seed)
 
             try:
                 result = _pipeline(
                     prompt=full_prompt,
                     negative_prompt="blurry, low quality, watermark, text, deformed",
-                    ip_adapter_image_embeds=[face_embedding],
+                    ip_adapter_image_embeds=[face_embed_tensor],
                     num_inference_steps=20,
                     guidance_scale=4.0,
                     width=832,
@@ -229,10 +264,14 @@ def generate_image(
     seed: int = -1,
     output_dir: Path | None = None,
     hf_token: str = "",
+    preferred_model: str = "sdxl",
     progress_cb: Callable[[str], None] | None = None,
 ) -> list[Path]:
     """
-    Generate an image using SDXL with optional LoRA.
+    Generate an image using SDXL or FLUX.1-dev with optional LoRA.
+
+    preferred_model: "flux" loads FLUX.1-dev (photorealistic, 23 GB, bfloat16,
+                     no negative prompt). Anything else uses SDXL.
     Returns list of output file paths.
     """
     import torch
@@ -241,40 +280,55 @@ def generate_image(
         output_dir = Path("output") / "generated"
     output_dir.mkdir(parents=True, exist_ok=True)
 
+    use_flux = preferred_model == "flux"
+
     try:
-        _load_base_pipeline(hf_token)
+        if use_flux:
+            _load_flux_pipeline(hf_token)
+            active = _flux_pipeline
+        else:
+            _load_base_pipeline(hf_token)
+            active = _pipeline
 
         if progress_cb:
-            progress_cb("Loading pipeline...")
+            progress_cb(f"Loading {'FLUX.1-dev' if use_flux else 'SDXL'} pipeline...")
 
         # Load LoRA if provided
         if lora_path and Path(lora_path).exists():
             if progress_cb:
                 progress_cb("Loading LoRA weights...")
-            _pipeline.load_lora_weights(
-                lora_path,
-                adapter_name="user_lora",
-            )
-            _pipeline.set_adapters(["user_lora"], adapter_weights=[lora_strength])
+            active.load_lora_weights(lora_path, adapter_name="user_lora")
+            active.set_adapters(["user_lora"], adapter_weights=[lora_strength])
             log.info("LoRA loaded: %s (strength=%.2f)", lora_path, lora_strength)
 
         if seed < 0:
             seed = random.randint(0, 2**32 - 1)
 
-        generator = torch.Generator(device=_pipeline.device).manual_seed(seed)
+        generator = torch.Generator(device="cpu").manual_seed(seed)
 
         if progress_cb:
             progress_cb("Generating image...")
 
-        result = _pipeline(
-            prompt=positive_prompt,
-            negative_prompt=negative_prompt,
-            num_inference_steps=steps,
-            guidance_scale=cfg,
-            width=width,
-            height=height,
-            generator=generator,
-        )
+        if use_flux:
+            # FLUX does not use negative prompts; guidance_scale ~3.5 is typical
+            result = active(
+                prompt=positive_prompt,
+                num_inference_steps=steps,
+                guidance_scale=cfg,
+                width=width,
+                height=height,
+                generator=generator,
+            )
+        else:
+            result = active(
+                prompt=positive_prompt,
+                negative_prompt=negative_prompt,
+                num_inference_steps=steps,
+                guidance_scale=cfg,
+                width=width,
+                height=height,
+                generator=generator,
+            )
 
         paths: list[Path] = []
         for idx, image in enumerate(result.images):
@@ -288,10 +342,12 @@ def generate_image(
         return paths
 
     finally:
-        # Unload LoRA weights to avoid contaminating next generation
-        if lora_path and _pipeline is not None:
-            try:
+        # Unload LoRA weights before releasing pipeline memory
+        try:
+            if use_flux and _flux_pipeline is not None:
+                _flux_pipeline.unload_lora_weights()
+            elif not use_flux and _pipeline is not None:
                 _pipeline.unload_lora_weights()
-            except Exception:
-                pass
+        except Exception:
+            pass
         unload()

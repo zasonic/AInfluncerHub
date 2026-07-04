@@ -492,6 +492,7 @@ async def generate_image(
             lora = proj.lora_path()
             from services.diffusion_pipeline import generate_image as _generate
             hf_token = settings.get("hf_token", "")
+            preferred_model = settings.get("preferred_model", "sdxl")
             q.put({"type": "progress", "done": 0, "total": 1, "message": "Starting generation..."})
             paths = _generate(
                 positive_prompt=prompt,
@@ -499,6 +500,7 @@ async def generate_image(
                 lora_strength=lora_strength,
                 output_dir=proj.generated_dir,
                 hf_token=hf_token,
+                preferred_model=preferred_model,
                 progress_cb=lambda msg: q.put(
                     {"type": "progress", "done": 0, "total": 1, "message": msg}
                 ),
@@ -552,13 +554,22 @@ async def animate_image(
 
     def _run():
         try:
+            from services.models import COGVIDEO, LTX_VIDEO, WAN_VIDEO
             from services.video_pipeline import generate_video
             hf_token = settings.get("hf_token", "")
+            _video_model_map = {
+                "wan2.1":  WAN_VIDEO.repo_id,
+                "cogvideo": COGVIDEO.repo_id,
+                "ltx":     LTX_VIDEO.repo_id,
+            }
+            video_model_key = settings.get("video_model", "wan2.1")
+            model_id = _video_model_map.get(video_model_key, "")
             q.put({"type": "progress", "done": 0, "total": 1, "message": "Starting video generation..."})
             video = generate_video(
                 image_path=Path(image_path),
                 prompt=motion_prompt,
                 output_dir=proj.videos_dir,
+                model_id=model_id,
                 hf_token=hf_token,
                 progress_cb=lambda m: q.put(
                     {"type": "progress", "done": 0, "total": 1, "message": m}

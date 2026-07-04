@@ -90,12 +90,11 @@ def _load_pipeline(model_id: str = "", hf_token: str = ""):
         _pipeline = LTXImageToVideoPipeline.from_pretrained(model_id, **kwargs)
         _pipeline_type = "ltx"
     else:
-        # Wan2.1 pipeline
-        from diffusers import AutoPipelineForVideoGeneration
+        # Wan2.1 I2V — explicit import avoids auto-detection failures on
+        # older diffusers versions and makes the class dependency auditable.
+        from diffusers import WanImageToVideoPipeline
 
-        _pipeline = AutoPipelineForVideoGeneration.from_pretrained(
-            model_id, **kwargs
-        )
+        _pipeline = WanImageToVideoPipeline.from_pretrained(model_id, **kwargs)
         _pipeline_type = "wan"
 
     # Enable CPU offloading for large models
