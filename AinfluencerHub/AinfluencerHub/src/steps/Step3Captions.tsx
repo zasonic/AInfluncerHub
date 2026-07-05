@@ -275,13 +275,16 @@ export function Step3Captions({ onAdvance }: Props) {
                       style={{ accentColor: "var(--accent)" }}
                     />
                     {c === "florence2"
-                      ? "Florence-2 (fast, 4 GB)"
+                      ? "Florence-2 (fast, 4 GB) · recommended"
                       : c === "joycaption"
                       ? "JoyCaption (quality, 10 GB)"
                       : "Qwen2.5-VL (best, ~4 GB)"}
                   </label>
                 ))}
               </div>
+              <p className="text-xs text-muted" style={{ marginTop: 6 }}>
+                JoyCaption and Qwen require a dedicated GPU with 8+ GB VRAM.
+              </p>
             </div>
             <div className="flex gap-8">
               <button
