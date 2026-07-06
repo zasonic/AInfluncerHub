@@ -54,6 +54,21 @@ def _load_base_pipeline(hf_token: str = ""):
     )
     _pipeline.to(device)
 
+    # DPM++ 2M Karras produces noticeably better detail in 20 steps than the
+    # default PNDM or Euler scheduler shipped with SDXL (Karras et al. 2022,
+    # Lu et al. 2022 DPM-Solver++).  Safe fallback: if the import or config
+    # application fails for any reason, the default scheduler is kept.
+    try:
+        from diffusers import DPMSolverMultistepScheduler
+        _pipeline.scheduler = DPMSolverMultistepScheduler.from_config(
+            _pipeline.scheduler.config,
+            use_karras_sigmas=True,
+            algorithm_type="dpmsolver++",
+        )
+        log.info("Scheduler: DPM++ 2M Karras.")
+    except Exception as _sched_exc:
+        log.warning("DPM++ scheduler unavailable (%s) — using default.", _sched_exc)
+
     # Enable memory optimizations
     if device == "cuda":
         try:
