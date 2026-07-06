@@ -406,6 +406,7 @@ async def start_training(
                 base_model=base_model,
                 hf_token=hf_token,
                 log_cb=lambda line: q.put({"type": "log", "line": line}),
+                progress_cb=lambda pct, msg: q.put({"type": "progress", "done": pct, "total": 100, "message": msg}),
                 cancel_event=cancel,
             )
 

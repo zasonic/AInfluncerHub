@@ -25,6 +25,34 @@ _pipeline = None
 _pipeline_type = None
 
 
+def _make_step_callback(
+    progress_cb: Callable[[str], None] | None,
+    total_steps: int,
+) -> Callable | None:
+    """
+    Build a diffusers callback_on_step_end that reports denoising progress.
+
+    Fires after each denoising step and calls progress_cb with a human-readable
+    percentage string.  Returns None when progress_cb is None so callers can
+    skip wiring up the callback entirely.
+
+    The callback must return callback_kwargs unchanged — diffusers uses this
+    to optionally inject modified tensors; we never modify them.
+    """
+    if progress_cb is None or total_steps <= 0:
+        return None
+
+    def _cb(pipe, step_index: int, timestep, callback_kwargs: dict) -> dict:
+        try:
+            pct = int((step_index + 1) / total_steps * 100)
+            progress_cb(f"Generating video... {pct}%")
+        except Exception:
+            pass  # never let a progress callback interrupt generation
+        return callback_kwargs
+
+    return _cb
+
+
 def _get_device_and_dtype():
     """Return the best available device and dtype."""
     import torch
@@ -179,7 +207,16 @@ def generate_video(
         generator = torch.Generator(device="cpu").manual_seed(seed)
 
         if progress_cb:
-            progress_cb("Generating video... this may take several minutes.")
+            progress_cb("Generating video... 0%")
+
+        # Build a per-step progress callback so the UI shows real percentage
+        # instead of a static spinner. Falls back cleanly on older diffusers
+        # versions or pipelines that don't support callback_on_step_end.
+        _step_cb = _make_step_callback(progress_cb, steps)
+        _cb_kwargs: dict = {}
+        if _step_cb is not None:
+            _cb_kwargs["callback_on_step_end"] = _step_cb
+            _cb_kwargs["callback_on_step_end_tensor_inputs"] = []
 
         if _pipeline_type == "ltx":
             result = _pipeline(
@@ -190,6 +227,7 @@ def generate_video(
                 num_inference_steps=steps,
                 guidance_scale=cfg,
                 generator=generator,
+                **_cb_kwargs,
             )
         else:
             result = _pipeline(
@@ -200,6 +238,7 @@ def generate_video(
                 num_inference_steps=steps,
                 guidance_scale=cfg,
                 generator=generator,
+                **_cb_kwargs,
             )
 
         # Export frames to video

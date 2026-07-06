@@ -67,11 +67,16 @@ def run_training(
     base_model: str = "sdxl",
     hf_token: str = "",
     log_cb: Callable[[str], None] | None = None,
+    progress_cb: Callable[[int, str], None] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> tuple[bool, str]:
     """
     Train a LoRA adapter on the SDXL UNet (default) or FLUX Transformer.
     Dispatches to the appropriate training path based on base_model.
+
+    progress_cb(pct: int, msg: str) fires every 10 steps with a 0-100
+    percentage and the same message emitted to log_cb.  Optional — existing
+    callers that only pass log_cb continue to work unchanged.
 
     Returns (success, message).
     """
@@ -392,7 +397,10 @@ def run_training(
             avg_loss = running_loss / 10 if global_step > 10 else running_loss
             running_loss = 0.0
             current_lr = optimizer.param_groups[0]["lr"]
-            _emit(f"step: {global_step}/{steps}  loss: {avg_loss:.4f}  lr: {current_lr:.2e}")
+            msg = f"step: {global_step}/{steps}  loss: {avg_loss:.4f}  lr: {current_lr:.2e}"
+            _emit(msg)
+            if progress_cb:
+                progress_cb(int(global_step / steps * 100), msg)
 
         # Save checkpoint
         if global_step % save_every == 0 and global_step < steps:
