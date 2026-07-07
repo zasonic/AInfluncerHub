@@ -102,8 +102,6 @@ def _load_flux_pipeline(hf_token: str = "") -> bool:
     if _pipeline is not None:
         return True
 
-    import torch
-
     if not _is_flux_cached():
         log.warning(
             "FLUX.1-dev is not cached locally. Download it via the Models page "
