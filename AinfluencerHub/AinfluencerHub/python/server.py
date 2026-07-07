@@ -479,6 +479,7 @@ async def generate_image(
     slug:          str,
     prompt:        str   = Query(""),
     lora_strength: float = Query(0.85),
+    base_model:    str   = Query("sdxl"),
 ):
     """Generate an image using native diffusers pipeline with optional LoRA."""
     proj = _load_project(slug)
@@ -499,6 +500,7 @@ async def generate_image(
                 lora_strength=lora_strength,
                 output_dir=proj.generated_dir,
                 hf_token=hf_token,
+                base_model=base_model,
                 progress_cb=lambda msg: q.put(
                     {"type": "progress", "done": 0, "total": 1, "message": msg}
                 ),
