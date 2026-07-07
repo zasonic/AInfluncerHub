@@ -191,11 +191,13 @@ export const generateImage = (
   slug:           string,
   prompt:         string,
   lora_strength:  number,
+  base_model:     string = "sdxl",
 ): EventSource =>
   new EventSource(
     `${_baseUrl}/api/studio/${slug}/generate?` +
     `prompt=${encodeURIComponent(prompt)}&` +
-    `lora_strength=${lora_strength}`
+    `lora_strength=${lora_strength}&` +
+    `base_model=${encodeURIComponent(base_model)}`
   );
 
 export const animateImage = (

@@ -17,6 +17,7 @@ export function Step5Studio(_props: Props) {
   const [videos,       setVideos]       = useState<GeneratedVideo[]>([]);
   const [prompt,       setPrompt]       = useState("");
   const [strength,     setStrength]     = useState(0.85);
+  const [baseModel,    setBaseModel]    = useState<"sdxl" | "flux">("sdxl");
   const [motionPrompt, setMotionPrompt] = useState("The person smiles gently and turns their head slightly.");
   const [selectedImg,  setSelectedImg]  = useState<GeneratedImage | null>(null);
   const [generating,   setGenerating]   = useState(false);
@@ -81,7 +82,7 @@ export function Step5Studio(_props: Props) {
     setGenError("");
     setGenerating(true);
     setGenStatus("Starting generation...");
-    genSSE.start(api.generateImage(slug, prompt, strength));
+    genSSE.start(api.generateImage(slug, prompt, strength, baseModel));
   };
 
   const animateImage = () => {
@@ -147,6 +148,34 @@ export function Step5Studio(_props: Props) {
                 rows={2}
                 style={{ resize: "none", minHeight: "unset" }}
               />
+            </div>
+
+            {/* Base model picker */}
+            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+              <span style={{ fontSize: 12, color: "var(--text-secondary)", fontWeight: 500 }}>Model:</span>
+              {(["sdxl", "flux"] as const).map((m) => (
+                <button
+                  key={m}
+                  onClick={() => setBaseModel(m)}
+                  style={{
+                    padding:      "3px 10px",
+                    fontSize:     12,
+                    borderRadius: "var(--radius-sm)",
+                    border:       baseModel === m ? "1px solid var(--accent)" : "1px solid var(--border-base)",
+                    background:   baseModel === m ? "var(--accent)" : "transparent",
+                    color:        baseModel === m ? "#fff" : "var(--text-secondary)",
+                    cursor:       "pointer",
+                    fontWeight:   baseModel === m ? 600 : 400,
+                  }}
+                >
+                  {m === "sdxl" ? "SDXL" : "FLUX.1-dev"}
+                </button>
+              ))}
+              {baseModel === "flux" && (
+                <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                  — auto-falls-back to SDXL if not downloaded
+                </span>
+              )}
             </div>
 
             <div
