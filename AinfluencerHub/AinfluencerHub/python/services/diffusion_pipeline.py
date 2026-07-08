@@ -54,6 +54,22 @@ def _load_base_pipeline(hf_token: str = ""):
     )
     _pipeline.to(device)
 
+    # DPM-Solver++ with Karras sigmas — better perceptual quality at same
+    # step count vs. model default scheduler (Lu et al. 2022, NeurIPS 2022).
+    # Industry standard for SDXL inference. Falls back silently on any error.
+    try:
+        from diffusers import DPMSolverMultistepScheduler
+        _pipeline.scheduler = DPMSolverMultistepScheduler.from_config(
+            _pipeline.scheduler.config,
+            use_karras_sigmas=True,
+            algorithm_type="dpmsolver++",
+        )
+        log.info("Scheduler: DPM-Solver++ with Karras sigmas (Lu et al. 2022).")
+    except Exception as _sched_exc:
+        log.debug(
+            "DPM-Solver++ unavailable (%s) — using model default scheduler.", _sched_exc
+        )
+
     # Enable memory optimizations
     if device == "cuda":
         try:
@@ -114,6 +130,12 @@ def _extract_face_embedding(image_path: Path):
     faces = app.get(img)
     if not faces:
         raise ValueError(f"No face detected in {image_path.name}")
+
+    # Filter by detection confidence — prevents low-quality detections
+    # (partial faces, occlusions) from corrupting the face embedding.
+    MIN_DET_SCORE = 0.5
+    quality_faces = [f for f in faces if getattr(f, "det_score", 1.0) >= MIN_DET_SCORE]
+    faces = quality_faces if quality_faces else faces  # fall back to all if none pass
 
     # Use the largest face
     face = max(faces, key=lambda f: (f.bbox[2] - f.bbox[0]) * (f.bbox[3] - f.bbox[1]))
